@@ -18,8 +18,8 @@ package com.embabel.agent.rag.pgvector
 import com.embabel.agent.core.DataDictionary
 import com.embabel.agent.rag.service.NativeFinder
 import com.embabel.common.ai.model.EmbeddingService
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.module.kotlin.registerKotlinModule
+import tools.jackson.databind.ObjectMapper
+import tools.jackson.module.kotlin.jacksonObjectMapper
 import org.springframework.jdbc.core.simple.JdbcClient
 import javax.sql.DataSource
 
@@ -43,7 +43,7 @@ data class JdbcNamedEntityDataRepositoryBuilder(
     private val dataSource: DataSource? = null,
     private val dataDictionary: DataDictionary? = null,
     private val embeddingService: EmbeddingService? = null,
-    private val objectMapper: ObjectMapper = ObjectMapper().registerKotlinModule(),
+    private val objectMapper: ObjectMapper = jacksonObjectMapper(),
     private val tableName: String = "named_entities",
     private val relationshipTableName: String = "entity_relationships",
     private val embeddingDimension: Int = 1536,

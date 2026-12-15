@@ -28,8 +28,8 @@ import com.embabel.agent.rag.service.RetrievableIdentifier
 import com.embabel.common.ai.model.EmbeddingService
 import com.embabel.common.core.types.SimilarityResult
 import com.embabel.common.core.types.TextSimilaritySearchRequest
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.module.kotlin.registerKotlinModule
+import tools.jackson.databind.ObjectMapper
+import tools.jackson.module.kotlin.jacksonObjectMapper
 import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.simple.JdbcClient
 import java.sql.ResultSet
@@ -48,7 +48,7 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
     private val jdbcClient: JdbcClient,
     override val dataDictionary: DataDictionary,
     private val embeddingService: EmbeddingService? = null,
-    override val objectMapper: ObjectMapper = ObjectMapper().registerKotlinModule(),
+    override val objectMapper: ObjectMapper = jacksonObjectMapper(),
     private val tableName: String = "named_entities",
     private val relationshipTableName: String = "entity_relationships",
     private val embeddingDimension: Int = embeddingService?.dimensions ?: 1536,
