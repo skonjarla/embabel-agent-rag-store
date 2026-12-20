@@ -1,6 +1,6 @@
-INSERT INTO {table} (id, name, description, uri, labels, properties, metadata, context_id, embedding)
-VALUES (:id, :name, :description, :uri, :labels::text[], :properties::jsonb, :metadata::jsonb, :contextId, CAST(:embedding AS vector))
-ON CONFLICT (id) DO UPDATE SET
+INSERT INTO {table} ({ownerColumn}id, name, description, uri, labels, properties, metadata, context_id, embedding)
+VALUES ({ownerValue}:id, :name, :description, :uri, :labels::text[], :properties::jsonb, :metadata::jsonb, :contextId, CAST(:embedding AS vector))
+ON CONFLICT ({keyColumns}) DO UPDATE SET
     name = EXCLUDED.name,
     description = EXCLUDED.description,
     uri = EXCLUDED.uri,

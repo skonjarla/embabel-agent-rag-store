@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS {table} (
-    id VARCHAR(255) PRIMARY KEY,
+    {ownerColumnDef}
+    id VARCHAR(255) NOT NULL,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     uri TEXT,
@@ -7,5 +8,6 @@ CREATE TABLE IF NOT EXISTS {table} (
     properties JSONB NOT NULL DEFAULT '{}',
     metadata JSONB NOT NULL DEFAULT '{}',
     context_id VARCHAR(255),
-    embedding vector({embeddingDimension})
+    embedding vector({embeddingDimension}),
+    PRIMARY KEY ({keyColumns})
 )

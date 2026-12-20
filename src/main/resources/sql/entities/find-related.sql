@@ -7,4 +7,5 @@ JOIN {table} e ON (
         ELSE (r.target_id = e.id AND r.source_id = :sourceId) OR (r.source_id = e.id AND r.target_id = :sourceId)
     END
 )
-WHERE r.relationship_name = :relationshipName
+WHERE {ownerPredicate:r}{sameOwner:r:e}
+    AND r.relationship_name = :relationshipName

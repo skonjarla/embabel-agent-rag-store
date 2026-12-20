@@ -40,15 +40,23 @@ class SqlResourceLoaderOwnerTest {
 
     @Test
     fun `unscoped rendering never mentions owner_id`() {
-        for (name in allTemplates().filterNot { it.startsWith("entities/") || it == "ddl/create-index-owner" }) {
+        val ownerOnly = setOf("ddl/create-index-owner", "entities/create-entity-owner-index")
+        for (name in allTemplates().filterNot { it in ownerOnly }) {
             assertFalse(unscoped.load(name).contains("owner_id"), name)
         }
     }
 
     @Test
     fun `every content query and operation is owner-bound when scoped`() {
-        val dataTemplates = allTemplates().filter { it.startsWith("queries/") || it.startsWith("operations/") }
-        assertTrue(dataTemplates.size >= 19, "found ${dataTemplates.size}")
+        val entityData = setOf(
+            "entities/save-entity", "entities/find-entity-by-id", "entities/find-entities-by-label",
+            "entities/vector-search-entities", "entities/find-related", "entities/create-relationship",
+            "entities/merge-relationship",
+        )
+        val dataTemplates = allTemplates().filter {
+            it.startsWith("queries/") || it.startsWith("operations/") || it in entityData
+        }
+        assertTrue(dataTemplates.size >= 26, "found ${dataTemplates.size}")
         for (name in dataTemplates) {
             val sql = scoped.load(name)
             assertTrue(

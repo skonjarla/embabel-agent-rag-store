@@ -48,6 +48,7 @@ data class JdbcNamedEntityDataRepositoryBuilder(
     private val relationshipTableName: String = "entity_relationships",
     private val embeddingDimension: Int = 1536,
     private val nativeFinder: NativeFinder = NativeFinder.NONE,
+    private val ownerScoping: Boolean = false,
 ) {
 
     fun withJdbcClient(jdbcClient: JdbcClient): JdbcNamedEntityDataRepositoryBuilder =
@@ -77,6 +78,9 @@ data class JdbcNamedEntityDataRepositoryBuilder(
     fun withNativeFinder(nativeFinder: NativeFinder): JdbcNamedEntityDataRepositoryBuilder =
         copy(nativeFinder = nativeFinder)
 
+    /** Enables owner scoping; see [OwnerScope] and [JdbcNamedEntityDataRepository.forOwner]. */
+    fun withOwnerScoping(): JdbcNamedEntityDataRepositoryBuilder = copy(ownerScoping = true)
+
     fun build(): JdbcNamedEntityDataRepository {
         val resolvedJdbcClient = jdbcClient
             ?: dataSource?.let { JdbcClient.create(it) }
@@ -96,6 +100,7 @@ data class JdbcNamedEntityDataRepositoryBuilder(
             relationshipTableName = relationshipTableName,
             embeddingDimension = resolvedDimension,
             nativeFinder = nativeFinder,
+            ownerScoping = ownerScoping,
         )
 
         repository.provision()
@@ -121,6 +126,7 @@ data class JdbcNamedEntityDataRepositoryBuilder(
             relationshipTableName = relationshipTableName,
             embeddingDimension = resolvedDimension,
             nativeFinder = nativeFinder,
+            ownerScoping = ownerScoping,
         )
     }
 }

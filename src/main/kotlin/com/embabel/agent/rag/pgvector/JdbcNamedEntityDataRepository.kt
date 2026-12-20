@@ -53,12 +53,39 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
     private val relationshipTableName: String = "entity_relationships",
     private val embeddingDimension: Int = embeddingService?.dimensions ?: 1536,
     override val nativeFinder: NativeFinder = NativeFinder.NONE,
+    private val ownerScoping: Boolean = false,
+    private val ownerScope: OwnerScope? = null,
 ) : NamedEntityDataRepository {
 
     private val logger = LoggerFactory.getLogger(JdbcNamedEntityDataRepository::class.java)
 
-    private val sql = SqlResourceLoader(tableName, embeddingDimension)
+    private val sql = SqlResourceLoader(tableName, embeddingDimension, ownerScoping)
     private val filterConverter = SqlFilterConverter()
+
+    /**
+     * Returns a view bound to [scope]: reads see [OwnerScope.readableOwners], writes, relationships and deletes go to
+     * [OwnerScope.writeOwner]. With owner scoping on, the unscoped repository refuses data operations.
+     *
+     * @throws IllegalStateException if the repository was not built with owner scoping
+     */
+    fun forOwner(scope: OwnerScope): JdbcNamedEntityDataRepository {
+        check(ownerScoping) { "Repository '$tableName' was not built with owner scoping" }
+        return JdbcNamedEntityDataRepository(
+            jdbcClient, dataDictionary, embeddingService, objectMapper, tableName, relationshipTableName,
+            embeddingDimension, nativeFinder, ownerScoping, scope,
+        )
+    }
+
+    private fun statement(query: String): JdbcClient.StatementSpec {
+        check(!ownerScoping || ownerScope != null) {
+            "Repository '$tableName' is owner-scoped: data operations require a view from forOwner(scope)"
+        }
+        val spec = jdbcClient.sql(query)
+        val scope = ownerScope ?: return spec
+        return spec
+            .param(SqlResourceLoader.READABLE_OWNERS_PARAM, scope.readableOwnersLiteral())
+            .param(SqlResourceLoader.WRITE_OWNER_PARAM, scope.writeOwner)
+    }
 
     override val luceneSyntaxNotes: String = "PostgreSQL substring matching on name and description fields"
 
@@ -83,9 +110,11 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
             "entities/create-entity-indexes",
             mapOf("relationshipTable" to relationshipTableName)
         )
-        for (statement in createIndexes.split(";").map { it.trim() }.filter { it.isNotBlank() }) {
+        val indexStatements = createIndexes.split(";").map { it.trim() }.filter { it.isNotBlank() } +
+            (if (ownerScoping) listOf(sql.load("entities/create-entity-owner-index")) else emptyList())
+        for (ddl in indexStatements) {
             try {
-                jdbcClient.sql(statement).update()
+                jdbcClient.sql(ddl).update()
             } catch (e: Exception) {
                 logger.debug("Index creation skipped (may already exist): {}", e.message)
             }
@@ -100,7 +129,7 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
         }
 
         val saveSql = sql.load("entities/save-entity")
-        jdbcClient.sql(saveSql)
+        statement(saveSql)
             .param("id", entity.id)
             .param("name", entity.name)
             .param("description", entity.description)
@@ -117,7 +146,7 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
 
     override fun findById(id: String): NamedEntityData? {
         val findSql = sql.load("entities/find-entity-by-id")
-        return jdbcClient.sql(findSql)
+        return statement(findSql)
             .param("id", id)
             .query { rs, _ -> mapRow(rs) }
             .optional()
@@ -125,7 +154,7 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
     }
 
     override fun delete(id: String): Boolean {
-        val count = jdbcClient.sql("DELETE FROM $tableName WHERE id = :id")
+        val count = statement("DELETE FROM $tableName WHERE ${sql.writeOwnerPredicate()} AND id = :id")
             .param("id", id)
             .update()
         return count > 0
@@ -133,7 +162,7 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
 
     override fun findByLabel(label: String): List<NamedEntityData> {
         val findSql = sql.load("entities/find-entities-by-label")
-        return jdbcClient.sql(findSql)
+        return statement(findSql)
             .param("label", label)
             .query { rs, _ -> mapRow(rs) }
             .list()
@@ -160,14 +189,15 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
 
         val filterResult = filterConverter.combineFilters(metadataFilter, entityFilter)
         if (!filterResult.isEmpty()) {
+            // Parenthesised so a top-level OR cannot escape the owner and base conditions
             searchSql = searchSql.replace(
-                "WHERE embedding IS NOT NULL",
-                "WHERE embedding IS NOT NULL AND ${filterResult.whereClause}"
+                "AND embedding IS NOT NULL",
+                "AND embedding IS NOT NULL AND (${filterResult.whereClause})"
             )
             params.putAll(filterResult.parameters)
         }
 
-        var spec = jdbcClient.sql(searchSql)
+        var spec = statement(searchSql)
         params.forEach { (key, value) -> spec = spec.param(key, value) }
 
         return spec.query { rs, _ ->
@@ -188,7 +218,8 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
             SELECT id, name, description, uri, labels, properties, metadata, context_id, embedding,
                    1.0 AS score
             FROM $tableName
-            WHERE (LOWER(name) LIKE :query OR LOWER(description) LIKE :query)
+            WHERE ${sql.ownerPredicate()}
+                AND (LOWER(name) LIKE :query OR LOWER(description) LIKE :query)
         """.trimIndent()
 
         val params = mutableMapOf<String, Any?>(
@@ -197,14 +228,14 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
 
         val filterResult = filterConverter.combineFilters(metadataFilter, entityFilter)
         if (!filterResult.isEmpty()) {
-            searchSql += " AND ${filterResult.whereClause}"
+            searchSql += " AND (${filterResult.whereClause})"
             params.putAll(filterResult.parameters)
         }
 
         searchSql += " LIMIT :topK"
         params["topK"] = request.topK
 
-        var spec = jdbcClient.sql(searchSql)
+        var spec = statement(searchSql)
         params.forEach { (key, value) -> spec = spec.param(key, value) }
 
         return spec.query { rs, _ ->
@@ -223,7 +254,7 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
             "entities/create-relationship",
             mapOf("relationshipTable" to relationshipTableName)
         )
-        jdbcClient.sql(createSql)
+        statement(createSql)
             .param("sourceId", a.id)
             .param("targetId", b.id)
             .param("relationshipName", relationship.name)
@@ -236,7 +267,7 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
             "entities/merge-relationship",
             mapOf("relationshipTable" to relationshipTableName)
         )
-        jdbcClient.sql(mergeSql)
+        statement(mergeSql)
             .param("sourceId", a.id)
             .param("targetId", b.id)
             .param("relationshipName", relationship.name)
@@ -253,7 +284,7 @@ class JdbcNamedEntityDataRepository @JvmOverloads constructor(
             "entities/find-related",
             mapOf("relationshipTable" to relationshipTableName)
         )
-        return jdbcClient.sql(findSql)
+        return statement(findSql)
             .param("sourceId", source.id)
             .param("relationshipName", relationshipName)
             .param("direction", direction.name)
