@@ -6,7 +6,8 @@ SELECT id, uri, text, urtext, parent_id, labels, metadata, ingestion_timestamp,
        ts_rank(tsv, websearch_to_tsquery('english', :query)) as raw_score,
        LEAST(1.0, ts_rank(tsv, websearch_to_tsquery('english', :query)) * 3) as score
 FROM {table}
-WHERE 'Chunk' = ANY(labels)
+WHERE {ownerPredicate}
+    AND 'Chunk' = ANY(labels)
     AND tsv @@ websearch_to_tsquery('english', :query)
 ORDER BY raw_score DESC
 LIMIT :topK

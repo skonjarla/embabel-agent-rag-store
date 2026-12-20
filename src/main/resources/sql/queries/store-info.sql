@@ -4,3 +4,4 @@ SELECT
     COUNT(*) FILTER (WHERE 'Chunk' = ANY(labels)) AS chunk_count,
     COUNT(*) AS content_element_count
 FROM {table}
+WHERE {ownerPredicate}

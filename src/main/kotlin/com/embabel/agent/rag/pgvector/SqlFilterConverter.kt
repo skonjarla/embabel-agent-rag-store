@@ -17,12 +17,10 @@ package com.embabel.agent.rag.pgvector
 
 import com.embabel.agent.filter.PropertyFilter
 import com.embabel.agent.rag.filter.EntityFilter
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.SerializationFeature
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
+import tools.jackson.databind.json.JsonMapper
 
 /**
- * Result of converting a [com.embabel.agent.rag.filter.PropertyFilter] to SQL WHERE clause components.
+ * Result of converting a [com.embabel.agent.filter.PropertyFilter] to SQL WHERE clause components.
  *
  * @property whereClause The SQL WHERE clause fragment (without the "WHERE" keyword)
  * @property parameters Map of parameter names to values for parameterized queries
@@ -83,10 +81,7 @@ data class SqlFilterResult(
 class SqlFilterConverter(
     private val paramPrefix: String = "_filter_",
 ) {
-    private val objectMapper = ObjectMapper().apply {
-        registerModule(JavaTimeModule())
-        disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-    }
+    private val objectMapper: JsonMapper = sharedMapper
 
     /**
      * Converts a [PropertyFilter] to SQL WHERE clause components for metadata filtering.
@@ -209,6 +204,13 @@ class SqlFilterConverter(
             "NOT (metadata->>'${filter.key}' = ANY(:$paramName))"
         }
 
+        is PropertyFilter.HasElement -> {
+            val paramName = "$paramPrefix${counter.next()}"
+            // List-valued property contains the element: JSONB containment of a one-element array (GIN-indexable)
+            params[paramName] = objectMapper.writeValueAsString(mapOf(filter.key to listOf(filter.value)))
+            "metadata @> :$paramName::jsonb"
+        }
+
         is PropertyFilter.Contains -> {
             val paramName = "$paramPrefix${counter.next()}"
             params[paramName] = "%${filter.value}%"
@@ -278,6 +280,10 @@ class SqlFilterConverter(
         else -> {
             throw IllegalArgumentException("Unsupported filter type: ${filter::class}")
         }
+    }
+
+    private companion object {
+        val sharedMapper: JsonMapper = JsonMapper.builder().build()
     }
 
     /**

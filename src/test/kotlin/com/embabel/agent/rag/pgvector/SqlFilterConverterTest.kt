@@ -355,4 +355,11 @@ class SqlFilterConverterTest {
         assertEquals("%smith%", result.parameters["_filter_0"])
         assertEquals("USR-%", result.parameters["_filter_1"])
     }
+
+    @Test
+    fun `HasElement generates JSONB containment of a one-element array`() {
+        val result = SqlFilterConverter().convert(com.embabel.agent.filter.PropertyFilter.HasElement("person_ids", "p-1"))
+        assertEquals("metadata @> :_filter_0::jsonb", result.whereClause)
+        assertEquals("{\"person_ids\":[\"p-1\"]}", result.parameters["_filter_0"])
+    }
 }

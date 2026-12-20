@@ -15,8 +15,8 @@
  */
 package com.embabel.agent.rag.pgvector
 
+import com.embabel.agent.filter.PropertyFilter
 import com.embabel.agent.rag.filter.EntityFilter
-import com.embabel.agent.rag.filter.PropertyFilter
 import com.embabel.agent.rag.ingestion.ChunkTransformer
 import com.embabel.agent.rag.ingestion.ContentChunker
 import com.embabel.agent.rag.ingestion.RetrievableEnhancer
@@ -35,9 +35,8 @@ import com.embabel.agent.rag.store.EmbeddingBatchGenerator
 import com.embabel.common.ai.model.EmbeddingService
 import com.embabel.common.core.types.SimilarityResult
 import com.embabel.common.core.types.TextSimilaritySearchRequest
-import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.SerializationFeature
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
+import org.springframework.jdbc.core.simple.JdbcClient.StatementSpec
+import tools.jackson.databind.json.JsonMapper
 import org.springframework.jdbc.core.simple.JdbcClient
 import java.sql.ResultSet
 
@@ -59,6 +58,8 @@ import java.sql.ResultSet
  * @param chunkTransformer Transformer for processing chunks
  * @param embeddingService Service for generating embeddings
  * @param enhancers List of enhancers to apply to retrievables
+ * @param ownerScope The owners this instance is bound to. Do not pass directly; obtain scoped views with [forOwner].
+ *        When [PgVectorStoreProperties.ownerScoping] is on, an instance without a scope refuses data operations.
  */
 class PgVectorStore @JvmOverloads constructor(
     private val jdbcClient: JdbcClient,
@@ -67,20 +68,64 @@ class PgVectorStore @JvmOverloads constructor(
     chunkTransformer: ChunkTransformer,
     private val embeddingService: EmbeddingService? = null,
     override val enhancers: List<RetrievableEnhancer> = emptyList(),
+    private val ownerScope: OwnerScope? = null,
 ) : AbstractChunkingContentElementRepository(
     chunkerConfig = chunkerConfig,
     chunkTransformer = chunkTransformer,
 ), CoreSearchOperations,
     FilteringTextSearch, FilteringVectorSearch {
 
-    private val objectMapper = ObjectMapper().apply {
-        registerModule(JavaTimeModule())
-        disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-    }
+    private val chunkTransformerArg = chunkTransformer
     private val filterConverter = SqlFilterConverter()
     private val sql = SqlResourceLoader.forProperties(properties)
 
+    /**
+     * Returns a view of this store bound to [scope]. Every statement the view issues is confined to the scope's owners:
+     * reads to [OwnerScope.readableOwners], writes and deletes to [OwnerScope.writeOwner]. The view shares this store's
+     * connection, configuration and embedding service, and is cheap to create per request.
+     *
+     * @throws IllegalStateException if owner scoping is not enabled for this store
+     */
+    fun forOwner(scope: OwnerScope): PgVectorStore {
+        check(properties.ownerScoping) {
+            "Store '${properties.name}' was not built with owner scoping; enable ownerScoping to use forOwner()"
+        }
+        return PgVectorStore(
+            jdbcClient = jdbcClient,
+            properties = properties,
+            chunkerConfig = chunkerConfig,
+            chunkTransformer = chunkTransformerArg,
+            embeddingService = embeddingService,
+            enhancers = enhancers,
+            ownerScope = scope,
+        )
+    }
+
+    /** The scope this instance is bound to, or null for an unscoped store. */
+    fun ownerScope(): OwnerScope? = ownerScope
+
+    private fun requireScopeIfScoped() {
+        check(!properties.ownerScoping || ownerScope != null) {
+            "Store '${properties.name}' is owner-scoped: data operations require a view from forOwner(scope)"
+        }
+    }
+
+    /**
+     * Starts a data statement. Fails on an unscoped instance of an owner-scoped store, and binds the owner parameters
+     * that the `{ownerPredicate}` / `{writeOwnerPredicate}` / `{ownerValue}` placeholders refer to.
+     */
+    private fun statement(query: String): StatementSpec {
+        requireScopeIfScoped()
+        val spec = jdbcClient.sql(query)
+        val scope = ownerScope ?: return spec
+        return spec
+            .param(SqlResourceLoader.READABLE_OWNERS_PARAM, scope.readableOwnersLiteral())
+            .param(SqlResourceLoader.WRITE_OWNER_PARAM, scope.writeOwner)
+    }
+
     companion object {
+        private val objectMapper: JsonMapper = JsonMapper.builder().build()
+
         /**
          * Creates a new builder for PgVectorStore.
          *
@@ -107,6 +152,7 @@ class PgVectorStore @JvmOverloads constructor(
     override val name: String get() = properties.name
 
     override fun onNewRetrievables(retrievables: List<Retrievable>) {
+        requireScopeIfScoped()
         val chunks = retrievables.filterIsInstance<Chunk>()
         if (chunks.isEmpty()) {
             logger.debug("No chunks to process in {} retrievables", retrievables.size)
@@ -193,7 +239,14 @@ class PgVectorStore @JvmOverloads constructor(
 
     private fun createIndexes() {
         // HNSW index for vector similarity search (cosine distance)
-        jdbcClient.sql(sql.load("ddl/create-index-embedding")).update()
+        if (properties.createVectorIndex) {
+            jdbcClient.sql(sql.load("ddl/create-index-embedding")).update()
+        }
+
+        // B-tree index on owner_id: every statement of an owner-scoped store filters by owner first
+        if (properties.ownerScoping) {
+            jdbcClient.sql(sql.load("ddl/create-index-owner")).update()
+        }
 
         // GIN index for full-text search
         jdbcClient.sql(sql.load("ddl/create-index-tsv")).update()
@@ -223,7 +276,7 @@ class PgVectorStore @JvmOverloads constructor(
         logger.info("Deleting document with URI: {}", uri)
 
         // First find the root document
-        val rootId = jdbcClient.sql(sql.load("operations/find-root-by-uri"))
+        val rootId = statement(sql.load("operations/find-root-by-uri"))
             .param("uri", uri)
             .query(String::class.java)
             .optional()
@@ -235,7 +288,7 @@ class PgVectorStore @JvmOverloads constructor(
         }
 
         // Delete all descendants using recursive CTE (includes embeddings)
-        val deletedCount = jdbcClient.sql(sql.load("operations/delete-root-and-descendants"))
+        val deletedCount = statement(sql.load("operations/delete-root-and-descendants"))
             .param("rootId", rootId)
             .update()
 
@@ -247,7 +300,7 @@ class PgVectorStore @JvmOverloads constructor(
     }
 
     override fun existsRootWithUri(uri: String): Boolean {
-        val count = jdbcClient.sql(sql.load("operations/exists-root-with-uri"))
+        val count = statement(sql.load("operations/exists-root-with-uri"))
             .param("uri", uri)
             .query(Int::class.java)
             .single()
@@ -256,7 +309,7 @@ class PgVectorStore @JvmOverloads constructor(
 
     override fun findContentRootByUri(uri: String): ContentRoot? {
         logger.debug("Finding root document with URI: {}", uri)
-        return jdbcClient.sql(sql.load("operations/find-content-root-by-uri"))
+        return statement(sql.load("operations/find-content-root-by-uri"))
             .param("uri", uri)
             .query { rs, _ -> mapToContentRoot(rs) }
             .optional()
@@ -282,7 +335,7 @@ class PgVectorStore @JvmOverloads constructor(
             "operations/upsert-chunk-without-embedding"
         }
 
-        jdbcClient.sql(sql.load(sqlFile))
+        statement(sql.load(sqlFile))
             .param("id", chunk.id)
             .param("uri", chunk.uri)
             .param("text", chunk.text)
@@ -327,7 +380,7 @@ class PgVectorStore @JvmOverloads constructor(
 
         // Phase 1: Hybrid vector + full-text search
         // Normalize fts_score to 0-1 range using score/(1+score) transformation
-        val results = jdbcClient.sql(sql.load("queries/hybrid-search"))
+        val results = statement(sql.load("queries/hybrid-search"))
             .param("query", request.query)
             .param("embedding", embeddingString)
             .param("vectorWeight", properties.vectorWeight)
@@ -370,7 +423,7 @@ class PgVectorStore @JvmOverloads constructor(
             throw IllegalArgumentException("PgVectorStore fuzzySearch only supports Chunk class, got: $clazz")
         }
 
-        val results = jdbcClient.sql(sql.load("queries/fuzzy-search"))
+        val results = statement(sql.load("queries/fuzzy-search"))
             .param("query", request.query.lowercase())
             .param("threshold", properties.fuzzyThreshold)
             .param("topK", request.topK)
@@ -401,7 +454,7 @@ class PgVectorStore @JvmOverloads constructor(
 
         val embeddingString = queryEmbedding.joinToString(",", "[", "]")
 
-        val results = jdbcClient.sql(sql.load("queries/vector-search"))
+        val results = statement(sql.load("queries/vector-search"))
             .param("embedding", embeddingString)
             .param("topK", request.topK)
             .query { rs, _ ->
@@ -434,7 +487,7 @@ class PgVectorStore @JvmOverloads constructor(
         // Use plainto_tsquery for natural language queries (handles plain text better than to_tsquery)
         // Normalize ts_rank score to 0-1 range using 2*score/(1+score) transformation
         // This scales typical ts_rank values (0.01-0.6) to a range comparable with vector similarity (0-1)
-        val results = jdbcClient.sql(sql.load("queries/text-search"))
+        val results = statement(sql.load("queries/text-search"))
             .param("query", request.query)
             .param("topK", request.topK)
             .query { rs, _ ->
@@ -460,22 +513,24 @@ class PgVectorStore @JvmOverloads constructor(
         }
 
         val filterResult = filterConverter.combineFilters(metadataFilter, entityFilter)
-        val filterClause = if (filterResult.isEmpty()) "" else " AND ${filterResult.whereClause}"
+        // The filter is always parenthesised: a top-level OR must never escape the owner and base conditions
+        val filterClause = if (filterResult.isEmpty()) "" else " AND (${filterResult.whereClause})"
 
         // Normalize ts_rank score to 0-1 range using score * 3 (capped at 1.0)
-        val sql = """
+        val searchSql = """
             SELECT id, uri, text, urtext, parent_id, labels, metadata, ingestion_timestamp,
                    ts_rank(tsv, plainto_tsquery('english', :query)) as raw_score,
                    LEAST(1.0, ts_rank(tsv, plainto_tsquery('english', :query)) * 3) as score
             FROM ${properties.contentElementTable}
-            WHERE 'Chunk' = ANY(labels)
+            WHERE ${sql.ownerPredicate()}
+                AND 'Chunk' = ANY(labels)
                 AND tsv @@ plainto_tsquery('english', :query)
                 $filterClause
             ORDER BY raw_score DESC
             LIMIT :topK
         """.trimIndent()
 
-        var query = jdbcClient.sql(sql)
+        var query = statement(searchSql)
             .param("query", request.query)
             .param("topK", request.topK)
 
@@ -513,19 +568,21 @@ class PgVectorStore @JvmOverloads constructor(
         val embeddingString = queryEmbedding.joinToString(",", "[", "]")
         val filterResult = filterConverter.combineFilters(metadataFilter, entityFilter)
 
-        val filterClause = if (filterResult.isEmpty()) "" else " AND ${filterResult.whereClause}"
+        // The filter is always parenthesised: a top-level OR must never escape the owner and base conditions
+        val filterClause = if (filterResult.isEmpty()) "" else " AND (${filterResult.whereClause})"
 
-        val sql = """
+        val searchSql = """
             SELECT id, uri, text, urtext, parent_id, labels, metadata, ingestion_timestamp,
                    (1 - (embedding <=> CAST(:embedding AS vector))) AS score
             FROM ${properties.contentElementTable}
-            WHERE 'Chunk' = ANY(labels)
+            WHERE ${sql.ownerPredicate()}
+                AND 'Chunk' = ANY(labels)
                 $filterClause
             ORDER BY score DESC
             LIMIT :topK
         """.trimIndent()
 
-        var query = jdbcClient.sql(sql)
+        var query = statement(searchSql)
             .param("embedding", embeddingString)
             .param("topK", request.topK)
 
@@ -546,8 +603,18 @@ class PgVectorStore @JvmOverloads constructor(
         return results.filter { it.score >= request.similarityThreshold } as List<SimilarityResult<T>>
     }
 
+    /**
+     * Counts for this view's readable owners. On the unscoped instance of an owner-scoped store this returns
+     * aggregate counts across all owners (counts only, never content).
+     */
     override fun info(): ContentElementRepositoryInfo {
-        val stats = jdbcClient.sql(sql.load("queries/store-info"))
+        val infoSql = sql.load("queries/store-info")
+        val spec = if (properties.ownerScoping && ownerScope == null) {
+            jdbcClient.sql(infoSql.replace(sql.ownerPredicate(), "TRUE"))
+        } else {
+            statement(infoSql)
+        }
+        val stats = spec
             .query { rs, _ ->
                 mapOf(
                     "chunk_count" to rs.getInt("chunk_count"),
@@ -573,7 +640,7 @@ class PgVectorStore @JvmOverloads constructor(
             ContentRoot::class.java.isAssignableFrom(clazz) -> "Document"
             else -> "ContentElement"
         }
-        return jdbcClient.sql(sql.load("queries/find-all-by-label"))
+        return statement(sql.load("queries/find-all-by-label"))
             .param("label", label)
             .query { rs, _ ->
                 when (label) {
@@ -587,14 +654,14 @@ class PgVectorStore @JvmOverloads constructor(
 
     override fun findAllChunksById(chunkIds: List<String>): Iterable<Chunk> {
         if (chunkIds.isEmpty()) return emptyList()
-        return jdbcClient.sql(sql.load("queries/find-chunks-by-ids"))
+        return statement(sql.load("queries/find-chunks-by-ids"))
             .param("ids", chunkIds.toTypedArray())
             .query { rs, _ -> mapToChunk(rs) }
             .list()
     }
 
     override fun findById(id: String): ContentElement? {
-        return jdbcClient.sql(sql.load("queries/find-by-id"))
+        return statement(sql.load("queries/find-by-id"))
             .param("id", id)
             .query { rs, _ -> mapToContentElement(rs) }
             .optional()
@@ -602,7 +669,7 @@ class PgVectorStore @JvmOverloads constructor(
     }
 
     private fun findChunkById(id: String): Chunk? {
-        return jdbcClient.sql(sql.load("queries/find-chunk-by-id"))
+        return statement(sql.load("queries/find-chunk-by-id"))
             .param("id", id)
             .query { rs, _ -> mapToChunk(rs) }
             .optional()
@@ -610,7 +677,7 @@ class PgVectorStore @JvmOverloads constructor(
     }
 
     override fun save(element: ContentElement): ContentElement {
-        jdbcClient.sql(sql.load("operations/save-element"))
+        statement(sql.load("operations/save-element"))
             .param("id", element.id)
             .param("uri", element.uri)
             .param("text", (element as? Chunk)?.text)
@@ -635,7 +702,7 @@ class PgVectorStore @JvmOverloads constructor(
         rawContent: ByteArray,
         contentType: String
     ): ContentElement {
-        jdbcClient.sql(sql.load("operations/save-document-with-content"))
+        statement(sql.load("operations/save-document-with-content"))
             .param("id", element.id)
             .param("uri", element.uri)
             .param("text", (element as? Chunk)?.text)
@@ -655,7 +722,7 @@ class PgVectorStore @JvmOverloads constructor(
      * @return The raw content info, or null if not found
      */
     fun getRawContent(documentId: String): RawDocumentContent? {
-        return jdbcClient.sql(sql.load("queries/get-raw-content"))
+        return statement(sql.load("queries/get-raw-content"))
             .param("id", documentId)
             .query { rs, _ ->
                 RawDocumentContent(

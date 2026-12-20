@@ -61,6 +61,8 @@ data class PgVectorStoreBuilder(
     private val vectorWeight: Double = 0.7,
     private val ftsWeight: Double = 0.3,
     private val fuzzyThreshold: Double = 0.2,
+    private val ownerScoping: Boolean = false,
+    private val createVectorIndex: Boolean = true,
 ) : IngestingSearchOperationsBuilder<PgVectorStore, PgVectorStoreBuilder> {
 
     override fun withName(name: String): PgVectorStoreBuilder = copy(name = name)
@@ -172,6 +174,18 @@ data class PgVectorStoreBuilder(
         return copy(vectorWeight = vectorWeight, ftsWeight = ftsWeight)
     }
 
+    /**
+     * Enables owner scoping: rows carry a mandatory `owner_id`, the key is `(owner_id, id)`, and the built store can
+     * only be used through [PgVectorStore.forOwner]. See [OwnerScope].
+     */
+    fun withOwnerScoping(): PgVectorStoreBuilder = copy(ownerScoping = true)
+
+    /**
+     * Whether [PgVectorStore.provision] creates the HNSW index on `embedding`. Defaults to true.
+     */
+    fun withCreateVectorIndex(createVectorIndex: Boolean): PgVectorStoreBuilder =
+        copy(createVectorIndex = createVectorIndex)
+
     override fun build(): PgVectorStore {
         val resolvedJdbcClient = jdbcClient
             ?: dataSource?.let { JdbcClient.create(it) }
@@ -188,6 +202,8 @@ data class PgVectorStoreBuilder(
             vectorWeight = vectorWeight,
             ftsWeight = ftsWeight,
             fuzzyThreshold = fuzzyThreshold,
+            ownerScoping = ownerScoping,
+            createVectorIndex = createVectorIndex,
         )
 
         val store = PgVectorStore(
@@ -223,6 +239,8 @@ data class PgVectorStoreBuilder(
             vectorWeight = vectorWeight,
             ftsWeight = ftsWeight,
             fuzzyThreshold = fuzzyThreshold,
+            ownerScoping = ownerScoping,
+            createVectorIndex = createVectorIndex,
         )
 
         return PgVectorStore(

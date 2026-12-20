@@ -2,12 +2,13 @@
 -- Phase 1: Uses FTS as cheap prefilter, then computes vector similarity on matches
 -- Combines scores with configurable weights (default: 70% vector, 30% FTS)
 WITH fts AS (
-    SELECT id,
+    SELECT {ownerColumn}id,
            ts_rank(tsv, websearch_to_tsquery('english', :query)) AS raw_fts_score,
            ts_rank(tsv, websearch_to_tsquery('english', :query)) /
                (1 + ts_rank(tsv, websearch_to_tsquery('english', :query))) AS fts_score
     FROM {table}
-    WHERE 'Chunk' = ANY(labels)
+    WHERE {ownerPredicate}
+        AND 'Chunk' = ANY(labels)
         AND tsv @@ websearch_to_tsquery('english', :query)
 )
 SELECT dc.id,
@@ -22,6 +23,6 @@ SELECT dc.id,
        f.fts_score,
        :vectorWeight * (1 - (dc.embedding <=> CAST(:embedding AS vector))) + :ftsWeight * f.fts_score AS score
 FROM fts f
-JOIN {table} dc ON f.id = dc.id
+JOIN {table} dc ON f.id = dc.id AND {ownerPredicate:dc}{sameOwner:f:dc}
 ORDER BY score DESC
 LIMIT :topK

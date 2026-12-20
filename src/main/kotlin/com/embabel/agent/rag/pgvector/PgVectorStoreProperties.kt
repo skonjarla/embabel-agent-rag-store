@@ -30,6 +30,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties
  * @property similarityThresholdCeiling Maximum threshold to apply when filtering search results (0.0-1.0).
  *           Prevents overly aggressive filtering when LLM requests high thresholds.
  *           Results with scores below this are still returned if they're in topK.
+ * @property ownerScoping When true, every row carries a mandatory `owner_id`, the primary key is `(owner_id, id)`,
+ *           and the store must be used through [PgVectorStore.forOwner]; the unscoped store refuses data operations.
+ *           Off by default so existing deployments keep their schema and behaviour.
+ * @property createVectorIndex When false, [PgVectorStore.provision] does not create the HNSW index on `embedding`
+ *           (filtered HNSW scans lose recall on tightly clustered vectors; exact scans per owner are preferred).
  */
 @ConfigurationProperties(prefix = "embabel.rag.pgvector")
 data class PgVectorStoreProperties(
@@ -40,5 +45,7 @@ data class PgVectorStoreProperties(
     val vectorWeight: Double = 0.7,
     val ftsWeight: Double = 0.3,
     val fuzzyThreshold: Double = 0.2,
-    val similarityThresholdCeiling: Double = 0.5
+    val similarityThresholdCeiling: Double = 0.5,
+    val ownerScoping: Boolean = false,
+    val createVectorIndex: Boolean = true,
 )

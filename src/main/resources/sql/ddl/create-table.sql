@@ -1,6 +1,7 @@
 -- Create content element table for PgVectorStore
 CREATE TABLE IF NOT EXISTS {table} (
-    id VARCHAR(255) PRIMARY KEY,
+    {ownerColumnDef}
+    id VARCHAR(255) NOT NULL,
     uri TEXT,
     text TEXT,
     urtext TEXT,
@@ -14,5 +15,6 @@ CREATE TABLE IF NOT EXISTS {table} (
     ingestion_timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     -- Raw content storage for documents (original bytes before chunking)
     raw_content BYTEA,
-    content_type VARCHAR(255)
+    content_type VARCHAR(255),
+    PRIMARY KEY ({keyColumns})
 )

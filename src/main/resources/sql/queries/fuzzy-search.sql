@@ -14,7 +14,8 @@ SELECT id,
            FROM unnest(tokens) AS w
        ) AS score
 FROM {table}
-WHERE 'Chunk' = ANY(labels)
+WHERE {ownerPredicate}
+    AND 'Chunk' = ANY(labels)
     AND (
         SELECT MAX(similarity(w, :query))
         FROM unnest(tokens) AS w

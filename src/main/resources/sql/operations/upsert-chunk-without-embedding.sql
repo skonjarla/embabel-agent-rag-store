@@ -1,7 +1,7 @@
 -- Insert or update a chunk without embedding vector
-INSERT INTO {table} (id, uri, text, urtext, parent_id, labels, metadata, embedding)
-VALUES (:id, :uri, :text, :urtext, :parentId, :labels::text[], :metadata::jsonb, NULL)
-ON CONFLICT (id) DO UPDATE SET
+INSERT INTO {table} ({ownerColumn}id, uri, text, urtext, parent_id, labels, metadata, embedding)
+VALUES ({ownerValue}:id, :uri, :text, :urtext, :parentId, :labels::text[], :metadata::jsonb, NULL)
+ON CONFLICT ({keyColumns}) DO UPDATE SET
     uri = EXCLUDED.uri,
     text = EXCLUDED.text,
     urtext = EXCLUDED.urtext,

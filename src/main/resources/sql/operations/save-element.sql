@@ -1,7 +1,7 @@
 -- Insert or update a content element
-INSERT INTO {table} (id, uri, text, urtext, parent_id, labels, metadata)
-VALUES (:id, :uri, :text, :urtext, :parentId, :labels::text[], :metadata::jsonb)
-ON CONFLICT (id) DO UPDATE SET
+INSERT INTO {table} ({ownerColumn}id, uri, text, urtext, parent_id, labels, metadata)
+VALUES ({ownerValue}:id, :uri, :text, :urtext, :parentId, :labels::text[], :metadata::jsonb)
+ON CONFLICT ({keyColumns}) DO UPDATE SET
     uri = EXCLUDED.uri,
     text = EXCLUDED.text,
     urtext = EXCLUDED.urtext,

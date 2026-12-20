@@ -9,7 +9,7 @@
     </parent>
     <groupId>com.embabel.rag</groupId>
     <artifactId>embabel-rag-pgvector</artifactId>
-    <version>1.5.0-docrag</version>
+    <version>1.5.5-lenskeeper</version>
     <packaging>jar</packaging>
     <name>Embabel Agent RAG PgVector</name>
     <description>PgVector RAG implementation with hybrid search for Embabel Agent</description>
@@ -23,7 +23,7 @@
     </scm>
 
     <properties>
-        <embabel-agent.version>1.5.0</embabel-agent.version>
+        <embabel-agent.version>1.5.5</embabel-agent.version>
         <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
 
